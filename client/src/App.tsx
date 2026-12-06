@@ -25,8 +25,25 @@ import { VillagerPanel } from './components/VillagerPanel';
 import { RelationshipWeb } from './components/RelationshipWeb';
 import { RumorTracer } from './components/RumorTracer';
 import { ModeModal } from './components/ModeModal';
+import {
+  playSoundEffect,
+  unlockSoundEngine,
+} from './audio/soundEngine';
+import {
+  DownloadIcon,
+  LaughIcon,
+  MicIcon,
+  MicOffIcon,
+  PointIcon,
+  SaveIcon,
+  SparkleIcon,
+  SpeakerIcon,
+  UploadIcon,
+  UserIcon,
+  WaveIcon,
+} from './components/Icons';
 
-const STORAGE_KEY = 'moonbase_craterlight_save_v1';
+const STORAGE_KEY = 'moonbase_craterlight_save_v2';
 
 export function App() {
   const [mode, setMode] = useState<'offline' | 'online'>('offline');
@@ -72,26 +89,22 @@ export function App() {
   const [peers, setPeers] = useState<Array<{ id: string; name: string; muted?: boolean }>>([]);
   const [awaySummary, setAwaySummary] = useState<string[] | null>(null);
   const [showStoryDay, setShowStoryDay] = useState(false);
-
-  const insultAudioRef = useRef<HTMLAudioElement | null>(null);
-
-  const playInsultSound = useCallback(() => {
-    try {
-      if (!insultAudioRef.current) {
-        insultAudioRef.current = new Audio('/faaa.mp3');
-      }
-      insultAudioRef.current.currentTime = 0;
-      void insultAudioRef.current.play().catch(() => {});
-    } catch {
-      // Audio playback blocked or unavailable
-    }
-  }, []);
+  const [connectingOnline, setConnectingOnline] = useState(false);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     setTimeout(() => {
       setToast((cur) => (cur === msg ? null : cur));
     }, 3400);
+  }, []);
+
+  // Unlock WebAudio & preload faaa.mp3 on first user interaction
+  useEffect(() => {
+    const onFirstGesture = () => {
+      void unlockSoundEngine();
+    };
+    window.addEventListener('pointerdown', onFirstGesture, { passive: true });
+    return () => window.removeEventListener('pointerdown', onFirstGesture);
   }, []);
 
   // Load saved offline state if available on mount (still shows modal so user can pick Offline or Online)
@@ -109,8 +122,19 @@ export function App() {
 
   const dispatchAction = useCallback(
     (action: PlayerAction) => {
+      void unlockSoundEngine();
       if (mode === 'online' && roomClientRef.current) {
-        roomClientRef.current.sendAction(action);
+        const sent = roomClientRef.current.sendAction(action);
+        if (!sent) {
+          if (action.type !== 'move_dir' && action.type !== 'stop') {
+            showToast('Room connection interrupted — reconnecting...');
+          }
+          return;
+        }
+        if (action.type === 'set_speed') {
+          stateRef.current.clock.speed = action.speed;
+          setTick((t) => t + 1);
+        }
       } else if (
         localPlayerId ||
         action.type === 'set_speed' ||
@@ -122,10 +146,12 @@ export function App() {
         if (!res.ok) {
           showToast(res.message);
         } else {
-          if (res.soundEffect === 'insult') {
-            playInsultSound();
+          if (res.soundEffect) {
+            playSoundEffect(res.soundEffect);
           }
           if (
+            action.type === 'set_speed' ||
+            action.type === 'trigger_event' ||
             action.type === 'talk_villager' ||
             action.type === 'gift_villager' ||
             action.type === 'trade_villager' ||
@@ -140,7 +166,7 @@ export function App() {
         setTick((t) => t + 1);
       }
     },
-    [mode, localPlayerId, showToast, playInsultSound]
+    [mode, localPlayerId, showToast]
   );
 
   const toggleMic = useCallback(
@@ -193,7 +219,26 @@ export function App() {
     };
   }, [mode, micOn, pttMode, toggleMic]);
 
-  // Main 60fps simulation + Canvas 2D render loop
+  const loopRefs = useRef({
+    mode,
+    localPlayerId,
+    hoveredBuildingId,
+    selectedBuildingId,
+    hoveredActorId,
+    selectedActorId,
+    dispatchAction,
+  });
+  loopRefs.current = {
+    mode,
+    localPlayerId,
+    hoveredBuildingId,
+    selectedBuildingId,
+    hoveredActorId,
+    selectedActorId,
+    dispatchAction,
+  };
+
+  // Main 60fps simulation + Canvas 2D render loop (never torn down on hover/select)
   useEffect(() => {
     let rafId = 0;
     let lastTime = performance.now();
@@ -204,31 +249,37 @@ export function App() {
     const loop = (now: number) => {
       const dt = Math.min((now - lastTime) / 1000, 0.1);
       lastTime = now;
+      const refs = loopRefs.current;
 
       // Keyboard WASD input
-      if (localPlayerId) {
+      if (refs.localPlayerId) {
         const keys = keysRef.current;
-        const dx = (keys.has('d') || keys.has('arrowright') ? 1 : 0) -
+        const dx =
+          (keys.has('d') || keys.has('arrowright') ? 1 : 0) -
           (keys.has('a') || keys.has('arrowleft') ? 1 : 0);
-        const dy = (keys.has('s') || keys.has('arrowdown') ? 1 : 0) -
+        const dy =
+          (keys.has('s') || keys.has('arrowdown') ? 1 : 0) -
           (keys.has('w') || keys.has('arrowup') ? 1 : 0);
 
         moveSyncAccum += dt;
-        if (dx !== lastDir.dx || dy !== lastDir.dy || (dx !== 0 || dy !== 0) && moveSyncAccum > 0.18) {
+        if (
+          dx !== lastDir.dx ||
+          dy !== lastDir.dy ||
+          ((dx !== 0 || dy !== 0) && moveSyncAccum > 0.18)
+        ) {
           lastDir = { dx, dy };
           moveSyncAccum = 0;
           if (dx === 0 && dy === 0) {
-            dispatchAction({ type: 'stop' });
+            refs.dispatchAction({ type: 'stop' });
           } else {
-            dispatchAction({ type: 'move_dir', dx, dy });
+            refs.dispatchAction({ type: 'move_dir', dx, dy });
           }
         }
       }
 
-      if (mode === 'offline') {
+      if (refs.mode === 'offline') {
         step(stateRef.current, dt);
       } else {
-        // Gentle client-side smoothing/animation while server drives authoritative state
         step(stateRef.current, 0);
       }
 
@@ -247,11 +298,11 @@ export function App() {
           ctx.save();
           ctx.scale(dpr, dpr);
           renderMoonbase(ctx, rect.width, rect.height, stateRef.current, cameraRef.current, {
-            hoveredBuildingId,
-            selectedBuildingId,
-            hoveredActorId,
-            selectedActorId,
-            localPlayerId,
+            hoveredBuildingId: refs.hoveredBuildingId,
+            selectedBuildingId: refs.selectedBuildingId,
+            hoveredActorId: refs.hoveredActorId,
+            selectedActorId: refs.selectedActorId,
+            localPlayerId: refs.localPlayerId,
             animTime: now / 1000,
           });
           ctx.restore();
@@ -269,15 +320,7 @@ export function App() {
 
     rafId = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(rafId);
-  }, [
-    mode,
-    localPlayerId,
-    hoveredBuildingId,
-    selectedBuildingId,
-    hoveredActorId,
-    selectedActorId,
-    dispatchAction,
-  ]);
+  }, []);
 
   const startOffline = (seed: string) => {
     roomClientRef.current?.disconnect();
@@ -303,12 +346,14 @@ export function App() {
       seed?: string;
     }
   ) => {
+    setConnectingOnline(true);
     const client = new RoomClient({
       onState: (serverState) => {
         stateRef.current = serverState;
         setTick((t) => t + 1);
       },
       onRoomJoined: (info) => {
+        setConnectingOnline(false);
         setMode('online');
         setRoomCode(info.roomCode);
         setLocalPlayerId(info.playerId);
@@ -322,13 +367,15 @@ export function App() {
       onChat: (msg) => {
         setChatMessages((prev) => [msg, ...prev].slice(0, 60));
       },
-      onNotice: (text) => showToast(text),
+      onNotice: (text) => {
+        setConnectingOnline(false);
+        showToast(text);
+      },
       onPeerList: (list) => setPeers(list),
       onVoiceStatus: (statusList) => setVoiceStatus(statusList),
-      onSoundEffect: (kind) => {
-        if (kind === 'insult') playInsultSound();
-      },
+      onSoundEffect: (kind) => playSoundEffect(kind),
       onDisconnect: (reason) => {
+        setConnectingOnline(false);
         showToast(reason);
         setMicOn(false);
         setVoiceStatus([]);
@@ -552,15 +599,19 @@ export function App() {
           {mode === 'offline' && (
             <>
               <button className="btn-xs" onClick={toggleOfflineAvatar}>
+                <UserIcon />
                 {localPlayerId ? 'Hide Avatar' : 'Walk Avatar'}
               </button>
               <button className="btn-xs" onClick={saveOffline}>
+                <SaveIcon />
                 Save
               </button>
               <button className="btn-xs" onClick={exportSaveJson}>
+                <DownloadIcon />
                 Export
               </button>
               <label className="btn-xs file-label">
+                <UploadIcon />
                 Import
                 <input type="file" accept=".json" hidden onChange={importSaveJson} />
               </label>
@@ -690,10 +741,11 @@ export function App() {
                       className={`btn-xs ${micOn ? 'btn-green' : ''}`}
                       onClick={() => void toggleMic()}
                     >
+                      {micOn ? <MicIcon /> : <MicOffIcon />}
                       {micOn
                         ? pttMode
                           ? 'Mic Live (Hold V)'
-                          : 'Mic Live (Click to Mute)'
+                          : 'Disable Mic'
                         : pttMode
                           ? 'Push-to-Talk (Hold V)'
                           : 'Enable Mic'}
@@ -711,16 +763,25 @@ export function App() {
                       className="btn-xs"
                       onClick={() => void roomClientRef.current?.unlockAudio()}
                     >
+                      <SpeakerIcon />
                       Enable Speakers
                     </button>
                   </div>
                   <div className="emote-bar">
-                    {(['wave', 'laugh', 'point', 'sparkle'] as EmoteKind[]).map((em) => (
+                    {(
+                      [
+                        ['wave', WaveIcon],
+                        ['laugh', LaughIcon],
+                        ['point', PointIcon],
+                        ['sparkle', SparkleIcon],
+                      ] as Array<[EmoteKind, typeof WaveIcon]>
+                    ).map(([em, IconComp]) => (
                       <button
                         key={em}
                         className="btn-xs"
                         onClick={() => dispatchAction({ type: 'emote', emote: em })}
                       >
+                        <IconComp />
                         {em}
                       </button>
                     ))}
@@ -897,6 +958,39 @@ export function App() {
             </div>
           )}
 
+          {/* Floating Avatar Emote & Mic Quick Bar */}
+          {localPlayerId && (
+            <div className="floating-emote-bar">
+              {mode === 'online' && (
+                <button
+                  className={`btn-xs ${micOn ? 'btn-green' : ''}`}
+                  onClick={() => void toggleMic()}
+                  title={micOn ? 'Disable Mic' : 'Enable Mic'}
+                >
+                  {micOn ? <MicIcon /> : <MicOffIcon />}
+                  {micOn ? 'Mic On' : 'Mic Off'}
+                </button>
+              )}
+              {(
+                [
+                  ['wave', WaveIcon],
+                  ['laugh', LaughIcon],
+                  ['point', PointIcon],
+                  ['sparkle', SparkleIcon],
+                ] as Array<[EmoteKind, typeof WaveIcon]>
+              ).map(([em, IconComp]) => (
+                <button
+                  key={em}
+                  className="btn-xs"
+                  onClick={() => dispatchAction({ type: 'emote', emote: em })}
+                >
+                  <IconComp />
+                  {em}
+                </button>
+              ))}
+            </div>
+          )}
+
           {/* Controls hint */}
           <div className="controls-hint">
             Drag to pan · Scroll to zoom · Click villager/building to inspect
@@ -972,6 +1066,7 @@ export function App() {
       {showModeModal && (
         <ModeModal
           initialSeed={state.seed}
+          connecting={connectingOnline}
           onStartOffline={startOffline}
           onCreateOnline={(opts) => connectOnline('create', opts)}
           onJoinOnline={(opts) => connectOnline('join', opts)}

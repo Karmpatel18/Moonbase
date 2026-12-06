@@ -1286,7 +1286,14 @@ export function applyAction(
   if (action.type === 'emote') {
     player.emote = action.emote as EmoteKind;
     player.emoteTimer = 3.2;
-    return { ok: true, message: `Emote ${action.emote}` };
+    const sfx =
+      action.emote === 'wave' ||
+      action.emote === 'laugh' ||
+      action.emote === 'point' ||
+      action.emote === 'sparkle'
+        ? action.emote
+        : undefined;
+    return { ok: true, message: `Emote ${action.emote}`, soundEffect: sfx };
   }
 
   if (action.type === 'set_speaking') {

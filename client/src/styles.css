@@ -70,6 +70,9 @@ body,
 
 .speed-btn,
 .btn-xs {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   background: #262626;
   color: #e5e5e5;
   border: 1px solid #404040;
@@ -224,6 +227,20 @@ body,
   font-size: 11px;
   color: #d4d4d4;
   pointer-events: none;
+}
+
+.floating-emote-bar {
+  position: absolute;
+  bottom: 40px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  gap: 6px;
+  background: rgba(23, 23, 23, 0.92);
+  border: 1px solid #404040;
+  padding: 6px 10px;
+  border-radius: 999px;
+  z-index: 15;
 }
 
 .toast-pill {

@@ -3,6 +3,7 @@ import type { PlayerActor } from '@moonbase/shared';
 
 interface Props {
   initialSeed: string;
+  connecting?: boolean;
   onStartOffline: (seed: string) => void;
   onCreateOnline: (opts: {
     playerName: string;
@@ -30,6 +31,7 @@ const ROLES: Array<{ id: PlayerActor['role']; label: string }> = [
 
 export function ModeModal({
   initialSeed,
+  connecting = false,
   onStartOffline,
   onCreateOnline,
   onJoinOnline,
@@ -130,6 +132,7 @@ export function ModeModal({
             <div className="online-actions">
               <button
                 className="btn-primary"
+                disabled={connecting}
                 onClick={() =>
                   onCreateOnline({
                     playerName: playerName.trim() || 'Visitor',
@@ -139,7 +142,7 @@ export function ModeModal({
                   })
                 }
               >
-                Create New Room
+                {connecting ? 'Connecting to server...' : 'Create New Room'}
               </button>
 
               <div className="join-row">
@@ -151,6 +154,7 @@ export function ModeModal({
                 />
                 <button
                   className="btn-secondary"
+                  disabled={connecting}
                   onClick={() =>
                     roomCode.trim() &&
                     onJoinOnline({
@@ -161,7 +165,7 @@ export function ModeModal({
                     })
                   }
                 >
-                  Join
+                  {connecting ? '...' : 'Join'}
                 </button>
               </div>
             </div>

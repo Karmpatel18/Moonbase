@@ -103,6 +103,22 @@ function getOrLoadRoom(code: string): Room | null {
   return loaded;
 }
 
+function buildTickPatch(state: VillageState) {
+  return {
+    version: state.version,
+    seed: state.seed,
+    rng: state.rng,
+    clock: state.clock,
+    villagers: state.villagers,
+    players: state.players,
+    rumors: state.rumors,
+    eventLog: state.eventLog,
+    activeEvent: state.activeEvent,
+    lastDiaryDay: state.lastDiaryDay,
+    nextEntitySeq: state.nextEntitySeq,
+  };
+}
+
 function broadcast(room: Room, payload: unknown): void {
   const msg = JSON.stringify(payload);
   for (const c of room.clients.values()) {
@@ -255,9 +271,34 @@ wss.on('connection', (ws) => {
         const res = applyAction(room.state, meta.playerId, action);
         if (!res.ok) {
           ws.send(JSON.stringify({ type: 'notice', text: res.message }));
-        } else if (res.soundEffect === 'insult') {
-          broadcast(room, { type: 'sfx', kind: 'insult' });
+        } else {
+          if (res.soundEffect) {
+            broadcast(room, { type: 'sfx', kind: res.soundEffect });
+          }
+          if (
+            action.type !== 'move_dir' &&
+            action.type !== 'move_to' &&
+            action.type !== 'stop' &&
+            action.type !== 'set_speaking'
+          ) {
+            broadcast(room, { type: 'tick', patch: buildTickPatch(room.state) });
+            if (
+              action.type === 'set_speed' ||
+              action.type === 'trigger_event' ||
+              action.type === 'talk_villager' ||
+              action.type === 'gift_villager' ||
+              action.type === 'trade_villager' ||
+              action.type === 'help_villager' ||
+              action.type === 'insult_villager' ||
+              action.type === 'apologize_villager' ||
+              action.type === 'spread_rumor'
+            ) {
+              ws.send(JSON.stringify({ type: 'notice', text: res.message }));
+            }
+          }
         }
+      } else if (msg.type === 'ping') {
+        ws.send(JSON.stringify({ type: 'pong' }));
       } else if (msg.type === 'chat') {
         const now = Date.now();
         if (now - meta.lastChatAt < 500) return; // Rate limit
@@ -374,19 +415,26 @@ wss.on('connection', (ws) => {
   });
 });
 
-// Authoritative server tick (10 Hz)
-let persistCounter = 0;
+// Authoritative server tick (10 Hz sim, 5 Hz lightweight tick broadcast without static map)
+let tickStep = 0;
 setInterval(() => {
+  tickStep++;
   for (const room of rooms.values()) {
     if (room.clients.size === 0) continue;
     step(room.state, 0.1);
-    broadcast(room, { type: 'state', state: room.state });
+    if (tickStep % 2 === 0) {
+      broadcast(room, { type: 'tick', patch: buildTickPatch(room.state) });
+    }
   }
-  persistCounter++;
-  if (persistCounter >= 50) {
-    persistCounter = 0;
+  if (tickStep >= 50) {
+    tickStep = 0;
     for (const room of rooms.values()) {
-      if (room.clients.size > 0) saveRoom(room);
+      if (room.clients.size > 0) {
+        saveRoom(room);
+        for (const c of room.clients.values()) {
+          if (c.ws.readyState === 1) c.ws.ping();
+        }
+      }
     }
   }
 }, 100);

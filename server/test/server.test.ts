@@ -121,13 +121,12 @@ async function runServerSmokeTest() {
     assert.equal(relayed.fromId, joined1.playerId);
     assert.equal(relayed.signalType, 'offer');
 
-    // 6. Verify insult triggers sfx broadcast and talk does not
-    let gotInsultSfx = false;
+    // 6. Verify talk does NOT trigger sfx, while emote & insult DO trigger sfx broadcast
+    const sfxKinds: string[] = [];
     ws2.on('message', (data) => {
       const msg = JSON.parse(String(data));
-      if (msg.type === 'sfx' && msg.kind === 'insult') gotInsultSfx = true;
+      if (msg.type === 'sfx') sfxKinds.push(msg.kind);
     });
-    // Move host player near v_aria (around Ananya's door)
     const stateObj = joined2.state as { villagers: Array<{ id: string; x: number; y: number }> };
     const aria = stateObj.villagers[0];
     ws1.send(
@@ -143,8 +142,39 @@ async function runServerSmokeTest() {
         action: { type: 'talk_villager', villagerId: aria.id },
       })
     );
-    await new Promise((r) => setTimeout(r, 150));
-    assert.equal(gotInsultSfx, false, 'Talk must not trigger insult sfx');
+    await new Promise((r) => setTimeout(r, 120));
+    assert.equal(sfxKinds.length, 0, 'Talk must not trigger sfx');
+
+    ws1.send(
+      JSON.stringify({
+        type: 'action',
+        action: { type: 'emote', emote: 'sparkle' },
+      })
+    );
+    await new Promise((r) => setTimeout(r, 120));
+    assert.ok(sfxKinds.includes('sparkle'), 'Expected sparkle sfx broadcast');
+
+    // 7. Verify speed buttons (1x, 4x, 16x, Pause) broadcast lightweight tick updates
+    const speedsSeen: number[] = [];
+    ws2.on('message', (data) => {
+      const msg = JSON.parse(String(data));
+      if (msg.type === 'tick' && msg.patch?.clock) {
+        speedsSeen.push(msg.patch.clock.speed);
+      }
+    });
+    for (const sp of [4, 16, 0, 1] as const) {
+      ws1.send(
+        JSON.stringify({
+          type: 'action',
+          action: { type: 'set_speed', speed: sp },
+        })
+      );
+      await new Promise((r) => setTimeout(r, 60));
+    }
+    assert.ok(speedsSeen.includes(4), 'Expected 4x speed tick');
+    assert.ok(speedsSeen.includes(16), 'Expected 16x speed tick');
+    assert.ok(speedsSeen.includes(0), 'Expected Pause speed tick');
+    assert.ok(speedsSeen.includes(1), 'Expected 1x speed tick');
 
     ws1.close();
     ws2.close();

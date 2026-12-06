@@ -1,4 +1,5 @@
-import type { PlayerAction, PlayerActor, VillageState } from '@moonbase/shared';
+import type { PlayerAction, PlayerActor, VillageState, WorldMap } from '@moonbase/shared';
+import type { SoundEffectKind } from '../audio/soundEngine';
 
 export interface RoomChatMessage {
   id: string;
@@ -30,7 +31,7 @@ export interface RoomCallbacks {
   onNotice: (text: string) => void;
   onPeerList: (peers: Array<{ id: string; name: string; muted?: boolean }>) => void;
   onVoiceStatus?: (peers: VoicePeerDebug[]) => void;
-  onSoundEffect?: (kind: 'insult') => void;
+  onSoundEffect?: (kind: SoundEffectKind) => void;
   onDisconnect: (reason: string) => void;
 }
 
@@ -60,6 +61,18 @@ export class RoomClient {
   private voicePeers = new Map<string, VoicePeer>();
   private knownPeers: Array<{ id: string; name: string; muted?: boolean }> = [];
   private micActive = false;
+  private cachedMap: WorldMap | null = null;
+  private pingTimer: number | null = null;
+  private reconnectTimer: number | null = null;
+  private intentionalDisconnect = false;
+  private lastParams: {
+    mode: 'create' | 'join';
+    roomCode?: string;
+    playerName: string;
+    suitColor: string;
+    role: PlayerActor['role'];
+    seed?: string;
+  } | null = null;
 
   constructor(callbacks: RoomCallbacks) {
     this.callbacks = callbacks;
@@ -74,6 +87,19 @@ export class RoomClient {
     seed?: string;
   }): void {
     this.disconnect();
+    this.intentionalDisconnect = false;
+    this.lastParams = params;
+    this.openSocket(params);
+  }
+
+  private openSocket(params: {
+    mode: 'create' | 'join';
+    roomCode?: string;
+    playerName: string;
+    suitColor: string;
+    role: PlayerActor['role'];
+    seed?: string;
+  }): void {
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const wsUrl = `${proto}//${window.location.host}/ws`;
     const ws = new WebSocket(wsUrl);
@@ -90,6 +116,12 @@ export class RoomClient {
           seed: params.seed,
         })
       );
+      if (this.pingTimer !== null) window.clearInterval(this.pingTimer);
+      this.pingTimer = window.setInterval(() => {
+        if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+          this.ws.send(JSON.stringify({ type: 'ping' }));
+        }
+      }, 20000);
     };
 
     ws.onmessage = async (ev) => {
@@ -98,6 +130,13 @@ export class RoomClient {
         if (msg.type === 'room_joined') {
           this.roomCode = msg.roomCode;
           this.playerId = msg.playerId;
+          // Future reconnects rejoin the assigned roomCode
+          if (this.lastParams) {
+            this.lastParams = { ...this.lastParams, mode: 'join', roomCode: msg.roomCode };
+          }
+          if (msg.state?.map) {
+            this.cachedMap = msg.state.map;
+          }
           this.callbacks.onRoomJoined({
             roomCode: msg.roomCode,
             playerId: msg.playerId,
@@ -107,8 +146,16 @@ export class RoomClient {
           });
           if (msg.state) this.callbacks.onState(msg.state);
         } else if (msg.type === 'state') {
+          if (msg.state?.map) this.cachedMap = msg.state.map;
           this.callbacks.onState(msg.state);
           this.updateProximityAudio(msg.state);
+        } else if (msg.type === 'tick' && msg.patch && this.cachedMap) {
+          const mergedState: VillageState = {
+            ...msg.patch,
+            map: this.cachedMap,
+          };
+          this.callbacks.onState(mergedState);
+          this.updateProximityAudio(mergedState);
         } else if (msg.type === 'chat') {
           this.callbacks.onChat(msg.message);
         } else if (msg.type === 'notice') {
@@ -124,11 +171,12 @@ export class RoomClient {
           this.callbacks.onPeerList(list);
         } else if (msg.type === 'rtc_signal') {
           await this.handleRtcSignal(msg);
-        } else if (msg.type === 'sfx' && msg.kind === 'insult') {
-          this.callbacks.onSoundEffect?.('insult');
+        } else if (msg.type === 'sfx' && typeof msg.kind === 'string') {
+          this.callbacks.onSoundEffect?.(msg.kind as SoundEffectKind);
         } else if (msg.type === 'error') {
           this.callbacks.onNotice(msg.message ?? 'Room error');
         } else if (msg.type === 'kicked') {
+          this.intentionalDisconnect = true;
           this.callbacks.onDisconnect(msg.reason ?? 'Removed by host');
           this.disconnect();
         }
@@ -138,14 +186,29 @@ export class RoomClient {
     };
 
     ws.onclose = () => {
-      this.callbacks.onDisconnect('Disconnected from server');
+      if (this.pingTimer !== null) {
+        window.clearInterval(this.pingTimer);
+        this.pingTimer = null;
+      }
+      if (!this.intentionalDisconnect && this.lastParams?.roomCode) {
+        this.callbacks.onNotice('Connection interrupted — reconnecting...');
+        if (this.reconnectTimer !== null) window.clearTimeout(this.reconnectTimer);
+        const retryParams = this.lastParams;
+        this.reconnectTimer = window.setTimeout(() => {
+          if (!this.intentionalDisconnect) this.openSocket(retryParams);
+        }, 2000);
+      } else {
+        this.callbacks.onDisconnect('Disconnected from server');
+      }
     };
   }
 
-  sendAction(action: PlayerAction): void {
+  sendAction(action: PlayerAction): boolean {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify({ type: 'action', action }));
+      return true;
     }
+    return false;
   }
 
   sendChat(text: string, proximity: boolean): void {
@@ -523,6 +586,15 @@ export class RoomClient {
   }
 
   disconnect(): void {
+    this.intentionalDisconnect = true;
+    if (this.pingTimer !== null) {
+      window.clearInterval(this.pingTimer);
+      this.pingTimer = null;
+    }
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
     if (this.ws) {
       this.ws.onclose = null;
       this.ws.close();

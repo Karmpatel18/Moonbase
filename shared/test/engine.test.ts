@@ -84,6 +84,12 @@ function runTests() {
   assert.ok(insultRes.ok);
   assert.equal(insultRes.soundEffect, 'insult');
 
+  for (const em of ['wave', 'laugh', 'point', 'sparkle'] as const) {
+    const emRes = applyAction(sim, 'p_1', { type: 'emote', emote: em });
+    assert.ok(emRes.ok);
+    assert.equal(emRes.soundEffect, em);
+  }
+
   // 4. Serialization roundtrip
   const raw = serialize(sim);
   const restored = deserialize(raw);

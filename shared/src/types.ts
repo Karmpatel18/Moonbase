@@ -372,7 +372,7 @@ export interface ActionResult {
   ok: boolean;
   message: string;
   event?: EventLogEntry;
-  soundEffect?: 'insult';
+  soundEffect?: 'insult' | 'wave' | 'laugh' | 'point' | 'sparkle';
 }
 
 export interface StoryOfDaySummary {
